@@ -4,22 +4,29 @@ const json=(data,status=200,extra={})=>new Response(JSON.stringify(data),{status
 const uuid=x=>typeof x==="string"&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(x);
 const eq=x=>"eq."+x;
 const cookie=(token,max=3600)=>"__Host-academy="+token+"; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age="+max;
-async function read(req){if(!(req.headers.get("content-type")||"").startsWith("application/json"))fail(415,"JSON required");const s=await req.text();if(s.length>4096)fail(413,"Request too large");try{return JSON.parse(s)}catch{fail(400,"Invalid JSON")}}
+async function read(req,limit=4096){if(!(req.headers.get("content-type")||"").startsWith("application/json"))fail(415,"JSON required");const reader=req.body?.getReader();if(!reader)fail(400,"Missing body");let size=0,parts=[];while(true){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>limit){await reader.cancel();fail(413,"Request too large")}parts.push(value)}let bytes=new Uint8Array(size),offset=0;for(const part of parts){bytes.set(part,offset);offset+=part.length}try{const body=JSON.parse(new TextDecoder().decode(bytes));if(!body||typeof body!=="object"||Array.isArray(body))fail(400,"Expected object");return body}catch{fail(400,"Invalid JSON")}}
 async function upstream(url,headers,method="GET",body){const r=await fetch(url,{method,headers:{"Content-Type":"application/json",...headers},...(body===undefined?{}:{body:JSON.stringify(body)})});let data;try{data=await r.json()}catch{data=null}if(!r.ok)throw Object.assign(new Error("Provider request failed"),{upstream:r.status});return data}
 async function db(e,table,query={},method="GET",body){const key=e.SUPABASE_SERVICE_ROLE_KEY;return upstream(e.SUPABASE_URL+"/rest/v1/"+table+"?"+new URLSearchParams(query),{apikey:key,Authorization:"Bearer "+key,Prefer:"return=representation"},method,body)}
 async function auth(e,path,method="GET",body,token){return upstream(e.SUPABASE_URL+"/auth/v1/"+path,{apikey:e.SUPABASE_ANON_KEY,Authorization:"Bearer "+(token||e.SUPABASE_ANON_KEY)},method,body)}
 async function user(e,req){const token=(req.headers.get("cookie")||"").match(/(?:^|;\s*)__Host-academy=([^;]+)/)?.[1];if(!token)fail(401,"Sign in required");let u;try{u=await auth(e,"user","GET",undefined,token)}catch{fail(401,"Session expired")}if(!u.email_confirmed_at||!uuid(u.id))fail(403,"Confirm your email first");return u}
 async function moy(e,path,method="GET",body){if(!e.MOYASAR_SECRET_KEY)fail(503,"Checkout is not configured");return upstream("https://api.moyasar.com/v1/"+path,{Authorization:"Basic "+btoa(e.MOYASAR_SECRET_KEY+":")},method,body)}
-async function reconcile(e,o){if(!o.invoice_id)return o.status;const invoice=await moy(e,"invoices/"+o.invoice_id);if(invoice.id!==o.invoice_id||invoice.amount!==o.amount_minor||invoice.currency!==o.currency)fail(409,"Payment details do not match");const s=invoice.status;if(["paid","refunded","canceled","expired","failed"].includes(s)&&s!==o.status){
- // Compare-and-swap avoids an older poll overwriting a newer state.
- const updated=await db(e,"academy_orders",{id:eq(o.id),status:eq(o.status)},"PATCH",{status:s});return updated[0]?.status||o.status;
- }return o.status}
+async function reconcile(e,o){if(!o.invoice_id)return o.status;const invoice=await moy(e,"invoices/"+o.invoice_id);if(invoice.id!==o.invoice_id||invoice.amount!==o.amount_minor||invoice.currency!==o.currency)fail(409,"Payment details do not match");let next=invoice.status;
+ // A paid invoice alone is insufficient when a payment has been reversed or partially refunded.
+ if(next==="paid"){
+ const valid=Array.isArray(invoice.payments)&&invoice.payments.some(p=>p.invoice_id===o.invoice_id&&p.currency===o.currency&&p.amount===o.amount_minor&&["paid","captured"].includes(p.status)&&p.refunded===0);
+ if(!valid)fail(409,"Payment cannot be verified");
+ }
+ if(next==="initiated"||next==="on_hold")next="pending";
+ if(next==="voided")next="canceled";
+ if(!["paid","pending","refunded","canceled","expired","failed"].includes(next))fail(409,"Unrecognized payment state");
+ if(next!==o.status){const updated=await db(e,"academy_orders",{id:eq(o.id),status:eq(o.status)},"PATCH",{status:next});if(!updated[0])fail(409,"Order changed, retry");}
+ return next}
 export async function onRequest({request:req,env:e,params}){try{
  const path=(params.path||[]).join("/"),method=req.method,origin=new URL(req.url).origin;
  if(!e.SUPABASE_URL||!e.SUPABASE_SERVICE_ROLE_KEY||!e.SUPABASE_ANON_KEY||e.APP_ORIGIN!==origin)fail(503,"Academy services are not configured");
  if(!["GET","POST"].includes(method))fail(405,"Method not allowed");
  // Callback is a notification only. Invoice identity and amount are re-fetched from provider.
- if(path==="payment-callback"&&method==="POST"){const b=await read(req);if(!uuid(b.id))fail(400,"Invalid invoice");const [o]=await db(e,"academy_orders",{invoice_id:eq(b.id),select:"*"});if(o)await reconcile(e,o);return json({received:true})}
+ if(path==="payment-callback"&&method==="POST"){const b=await read(req,32768);if(!uuid(b.id))fail(400,"Invalid invoice");const [o]=await db(e,"academy_orders",{invoice_id:eq(b.id),select:"*"});if(o)await reconcile(e,o);return json({received:true})}
  if(method==="POST"&&req.headers.get("origin")!==e.APP_ORIGIN)fail(403,"Cross-origin request rejected");
  if(path==="catalog"&&method==="GET")return json(await db(e,"academy_courses",{published:"eq.true",select:"id,slug,title_en,title_ar,description_en,description_ar,price_minor,currency",order:"created_at.asc"}));
  if((path==="login"||path==="register")&&method==="POST"){const b=await read(req);if(typeof b.email!=="string"||b.email.length>254||typeof b.password!=="string"||b.password.length<12||b.password.length>128)fail(400,"Enter a valid email and password (12–128 characters)");
