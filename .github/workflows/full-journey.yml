@@ -3,6 +3,9 @@ on:
   push:
     branches: [academy-platform]
     paths: ['tests/full-journey-recording.mjs','.github/workflows/full-journey.yml']
+  pull_request:
+    branches: [main]
+    paths: ['tests/full-journey-recording.mjs','.github/workflows/full-journey.yml']
   workflow_dispatch:
 permissions:
   contents: read
