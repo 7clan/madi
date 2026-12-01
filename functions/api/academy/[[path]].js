@@ -55,6 +55,15 @@ export async function onRequest({request:req,env:e,params}){try{
      const result=b.id?await db(e,"academy_courses",{id:eq(b.id)},"PATCH",fields):await db(e,"academy_courses",{},"POST",fields);
      if(!result[0])fail(404,"Course not found");return json(result[0]);
    }
+   if(path==="admin/upload"&&method==="POST"){
+     const b=await read(req);
+     if(!Number.isSafeInteger(b.size)||b.size<1||b.size>200000000||!validText(b.name,120))fail(400,"Choose a video smaller than 200 MB");
+     if(!e.STREAM_ACCOUNT_ID||!e.STREAM_API_TOKEN)fail(503,"Stream not configured");
+     const response=await upstream("https://api.cloudflare.com/client/v4/accounts/"+e.STREAM_ACCOUNT_ID+"/stream/direct_upload",{Authorization:"Bearer "+e.STREAM_API_TOKEN},"POST",{maxDurationSeconds:7200,expiry:new Date(Date.now()+30*60*1000).toISOString(),requireSignedURLs:true,allowedOrigins:[new URL(e.APP_ORIGIN).hostname],meta:{name:b.name},creator:u.id});
+     const result=response?.result;let url;try{url=new URL(result.uploadURL)}catch{fail(502,"Invalid upload address")}
+     if(url.protocol!=="https:"||url.hostname!=="upload.videodelivery.net"||url.username||url.password||!/^[a-f0-9]{32}$/.test(result.uid))fail(502,"Invalid upload address");
+     return json({uid:result.uid,uploadURL:url.href});
+   }
    if(path==="admin/lesson"&&method==="POST"){
      const b=await read(req);
      if(!uuid(b.course_id)||!validText(b.title_en,120)||!validText(b.title_ar,120)||!Number.isSafeInteger(b.position)||b.position<1||b.position>500||typeof b.stream_uid!=="string"||!/^[a-f0-9]{32}$/.test(b.stream_uid)||typeof b.published!=="boolean")fail(400,"Invalid lesson details");
