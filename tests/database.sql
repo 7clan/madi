@@ -7,6 +7,7 @@ create schema auth;
 create table auth.users(id uuid primary key);
 \ir ../academy/schema.sql
 \ir ../academy/002-booking-conflicts.sql
+\ir ../academy/003-security.sql
 insert into auth.users values ('00000000-0000-4000-8000-000000000001'),('00000000-0000-4000-8000-000000000002');
 insert into public.academy_bookings(student_id,format,preferred_start,status) values
 ('00000000-0000-4000-8000-000000000001','private','2027-06-01 09:00:00+00','confirmed'),
@@ -25,4 +26,10 @@ do $$ begin
   if (select count(*) from public.academy_bookings where status='confirmed') <> 2 then raise exception 'Adjacent booking failed';end if;
   if has_table_privilege('anon','public.academy_orders','select') or has_table_privilege('authenticated','public.academy_orders','update') then raise exception 'Unexpected direct order privileges';end if;
   raise notice 'PASS: adjacent bookings accepted; browser order privileges denied';
+end $$;
+
+do $$ begin
+ if not public.academy_rate_limit(repeat('a',64),2,60) or not public.academy_rate_limit(repeat('a',64),2,60) or public.academy_rate_limit(repeat('a',64),2,60) then raise exception 'Rate limiter failed'; end if;
+ if has_function_privilege('authenticated','public.academy_rate_limit(text,integer,integer)','execute') then raise exception 'Browser can invoke private limiter'; end if;
+ raise notice 'PASS: rate limit and restricted RPC';
 end $$;
