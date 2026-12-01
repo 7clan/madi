@@ -28,7 +28,54 @@ export async function onRequest({request:req,env:e,params}){try{
  if(!a.user?.email_confirmed_at||typeof a.access_token!=="string")fail(403,"Confirm your email first");return json({signedIn:true},200,{"Set-Cookie":cookie(a.access_token,Math.min(a.expires_in||3600,3600))})}
  if(path==="logout"&&method==="POST")return json({signedIn:false},200,{"Set-Cookie":cookie("",0)});
  const u=await user(e,req);
- if(path==="me"&&method==="GET")return json({signedIn:true});
+ if(path==="me"&&method==="GET")return json({signedIn:true,admin:u.app_metadata?.academy_admin===true});
+ if(path.startsWith("admin/")){
+   // Server-managed metadata only; never trust user_metadata or a browser flag.
+   if(u.app_metadata?.academy_admin!==true)fail(403,"Administrator access required");
+   if(path==="admin/overview"&&method==="GET"){
+     const [courses,lessons,orders,bookings]=await Promise.all([
+       db(e,"academy_courses",{select:"*",order:"created_at.desc",limit:"100"}),
+       db(e,"academy_lessons",{select:"*",order:"position.asc",limit:"500"}),
+       db(e,"academy_orders",{select:"id,student_id,course_id,amount_minor,currency,status,created_at",order:"created_at.desc",limit:"100"}),
+       db(e,"academy_bookings",{select:"*",order:"preferred_start.asc",limit:"100"})]);
+     return json({courses,lessons,orders,bookings,limited:true});
+   }
+   if(path==="admin/course"&&method==="POST"){
+     const b=await read(req);
+     const fields={slug:b.slug,title_en:b.title_en,title_ar:b.title_ar,description_en:b.description_en,description_ar:b.description_ar,price_minor:b.price_minor,published:b.published};
+     if(typeof fields.slug!=="string"||!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(fields.slug)||fields.slug.length>100||!validText(fields.title_en,120)||!validText(fields.title_ar,120)||!validText(fields.description_en,1000)||!validText(fields.description_ar,1000)||!Number.isSafeInteger(fields.price_minor)||fields.price_minor<100||fields.price_minor>10000000||typeof fields.published!=="boolean")fail(400,"Invalid course details");
+     if(b.id&&!uuid(b.id))fail(400,"Invalid course ID");
+     const result=b.id?await db(e,"academy_courses",{id:eq(b.id)},"PATCH",fields):await db(e,"academy_courses",{},"POST",fields);
+     if(!result[0])fail(404,"Course not found");return json(result[0]);
+   }
+   if(path==="admin/lesson"&&method==="POST"){
+     const b=await read(req);
+     if(!uuid(b.course_id)||!validText(b.title_en,120)||!validText(b.title_ar,120)||!Number.isSafeInteger(b.position)||b.position<1||b.position>500||typeof b.stream_uid!=="string"||!/^[a-f0-9]{32}$/.test(b.stream_uid)||typeof b.published!=="boolean")fail(400,"Invalid lesson details");
+     if(!e.STREAM_ACCOUNT_ID||!e.STREAM_API_TOKEN)fail(503,"Stream not configured");
+     const video=await streamInfo(e,b.stream_uid);
+     if(b.published&&(!video.readyToStream||video.requireSignedURLs!==true))fail(409,"Video must be ready and require signed URLs");
+     const fields={course_id:b.course_id,title_en:b.title_en,title_ar:b.title_ar,position:b.position,stream_uid:b.stream_uid,published:b.published};
+     if(b.id&&!uuid(b.id))fail(400,"Invalid lesson ID");
+     // Existing lessons cannot be transferred to another course.
+     const result=b.id?await db(e,"academy_lessons",{id:eq(b.id),course_id:eq(b.course_id)},"PATCH",fields):await db(e,"academy_lessons",{},"POST",fields);
+     if(!result[0])fail(404,"Lesson not found");return json(result[0]);
+   }
+   if(path==="admin/booking"&&method==="POST"){
+     const b=await read(req);if(!uuid(b.id)||!["confirmed","declined","canceled"].includes(b.status))fail(400,"Invalid booking decision");
+     const prior=b.status==="canceled"?"confirmed":"requested";
+     let result;try{result=await db(e,"academy_bookings",{id:eq(b.id),status:eq(prior),...(b.status==="confirmed"?{preferred_start:"gt."+new Date().toISOString()}:{})},"PATCH",{status:b.status})}catch(err){if(err.upstream===409)fail(409,"This time conflicts with another confirmed session");throw err}
+     if(!result[0])fail(409,"Booking already changed or unavailable");return json(result[0]);
+   }
+   fail(404,"Admin endpoint not found");
+ }
+ if(path==="my-bookings"&&method==="GET")return json(await db(e,"academy_bookings",{student_id:eq(u.id),select:"id,format,preferred_start,status",order:"preferred_start.desc",limit:"100"}));
+ if(path==="progress"&&method==="POST"){
+   const b=await read(req);if(!uuid(b.lesson_id))fail(400,"Invalid lesson");
+   const [l]=await db(e,"academy_lessons",{id:eq(b.lesson_id),published:"eq.true",select:"id,course_id"});if(!l)fail(404,"Lesson unavailable");await entitled(e,u.id,l.course_id);
+   try{await db(e,"academy_progress",{},"POST",{student_id:u.id,lesson_id:l.id})}catch(err){if(err.upstream!==409)throw err}
+   return json({completed:true});
+ }
+
  if(path==="orders"&&method==="GET"){const rows=await db(e,"academy_orders",{student_id:eq(u.id),select:"id,course_id,amount_minor,currency,status",order:"created_at.desc"});return json(rows)}
  if(path==="sync"&&method==="POST"){const rows=await db(e,"academy_orders",{student_id:eq(u.id),status:"in.(pending,paid)",select:"*"});for(const o of rows)await reconcile(e,o);return json({ok:true})}
  if(path==="checkout"&&method==="POST"){const b=await read(req);if(!uuid(b.course_id))fail(400,"Invalid course");const [c]=await db(e,"academy_courses",{id:eq(b.course_id),published:"eq.true",select:"id,title_en,price_minor,currency"});if(!c)fail(404,"Course unavailable");if(!e.MOYASAR_SECRET_KEY)fail(503,"Checkout is not configured");
@@ -39,12 +86,15 @@ export async function onRequest({request:req,env:e,params}){try{
  const invoice=await moy(e,"invoices","POST",{amount:order.amount_minor,currency:order.currency,description:"Madina Academy · "+c.title_en,callback_url:e.APP_ORIGIN+"/api/academy/payment-callback",success_url:e.APP_ORIGIN+"/academy/#account",back_url:e.APP_ORIGIN+"/academy/#courses",expired_at:new Date(Date.now()+30*60*1000).toISOString(),metadata:{order_id:order.id}});
  if(!uuid(invoice.id)||invoice.amount!==order.amount_minor||invoice.currency!==order.currency)fail(502,"Unexpected invoice response");
  await db(e,"academy_orders",{id:eq(order.id),status:"eq.pending"},"PATCH",{invoice_id:invoice.id});return json({url:checkoutURL(invoice.url)})}
- if(path==="lessons"&&method==="GET"){const course=new URL(req.url).searchParams.get("course");if(!uuid(course))fail(400,"Invalid course");await entitled(e,u.id,course);return json(await db(e,"academy_lessons",{course_id:eq(course),published:"eq.true",select:"id,position,title_en,title_ar",order:"position.asc"}))}
+ if(path==="lessons"&&method==="GET"){const course=new URL(req.url).searchParams.get("course");if(!uuid(course))fail(400,"Invalid course");await entitled(e,u.id,course);const lessons=await db(e,"academy_lessons",{course_id:eq(course),published:"eq.true",select:"id,position,title_en,title_ar",order:"position.asc"});const progress=lessons.length?await db(e,"academy_progress",{student_id:eq(u.id),lesson_id:"in.("+lessons.map(l=>l.id).join(",")+")",select:"lesson_id"}):[];return json(lessons.map(l=>({...l,completed:progress.some(p=>p.lesson_id===l.id)})))}
  if(path==="video"&&method==="POST"){const b=await read(req);if(!uuid(b.lesson_id))fail(400,"Invalid lesson");const [l]=await db(e,"academy_lessons",{id:eq(b.lesson_id),published:"eq.true",select:"id,course_id,stream_uid"});if(!l)fail(404,"Lesson unavailable");await entitled(e,u.id,l.course_id);if(!e.STREAM_ACCOUNT_ID||!e.STREAM_API_TOKEN||!/^customer-[a-z0-9]+\.cloudflarestream\.com$/.test(e.STREAM_HOST||""))fail(503,"Video streaming is not configured");
- // The video must also have requireSignedURLs enabled in the Stream account.
+ const info=await streamInfo(e,l.stream_uid);if(info.requireSignedURLs!==true||!info.readyToStream)fail(503,"Private video is not ready");
  const token=await upstream("https://api.cloudflare.com/client/v4/accounts/"+e.STREAM_ACCOUNT_ID+"/stream/"+l.stream_uid+"/token",{Authorization:"Bearer "+e.STREAM_API_TOKEN},"POST",{exp:Math.floor(Date.now()/1000)+900});const t=token?.result?.token;if(typeof t!=="string"||!/^[\w.-]+$/.test(t))fail(502,"Video unavailable");return json({url:"https://"+e.STREAM_HOST+"/"+t+"/iframe"})}
  if(path==="booking"&&method==="POST"){const b=await read(req);if(!["private","group","salon"].includes(b.format)||typeof b.start!=="string"||!/^\d{4}-\d\d-\d\dT\d\d:\d\d$/.test(b.start)||typeof b.notes!=="string"||b.notes.length>1000)fail(400,"Invalid booking details");const date=new Date(b.start+":00+03:00");if(!Number.isFinite(+date)||+date<=Date.now()||+date>Date.now()+366*86400000)fail(400,"Choose a future date within a year");const [row]=await db(e,"academy_bookings",{},"POST",{student_id:u.id,format:b.format,preferred_start:date.toISOString(),notes:b.notes});return json({id:row.id,status:"requested"},201)}
  fail(404,"Not found")
  }catch(err){return json({error:err.status?err.message:"Service temporarily unavailable"},err.status||502)}}
 function checkoutURL(value){let url;try{url=new URL(value)}catch{fail(502,"Invalid checkout URL")}if(url.protocol!=="https:"||url.hostname!=="checkout.moyasar.com"||url.username||url.password)fail(502,"Invalid checkout URL");return url.href}
 async function entitled(e,student,course){const [o]=await db(e,"academy_orders",{student_id:eq(student),course_id:eq(course),status:"eq.paid",select:"*"});if(!o||!o.invoice_id||await reconcile(e,o)!=="paid")fail(403,"Purchase required")}
+
+function validText(value,max){return typeof value==="string"&&value.trim().length>0&&value.length<=max}
+async function streamInfo(e,uid){const data=await upstream("https://api.cloudflare.com/client/v4/accounts/"+e.STREAM_ACCOUNT_ID+"/stream/"+uid,{Authorization:"Bearer "+e.STREAM_API_TOKEN});if(data?.result?.uid!==uid)fail(502,"Invalid video metadata");return data.result}
