@@ -1,0 +1,28 @@
+# Academy integration — staging only
+This branch is an integration prototype, not a production-ready release. The public site remains unchanged on main. The curriculum displayed without configuration is illustrative, not an offer for sale.
+
+## Deployment
+Create a client-owned Supabase project in a region approved for the client's data requirements. Run schema.sql via SQL editor after review. Enable email confirmation, configure SMTP and allowed redirects, set minimum password length to 12, configure authentication rate limits and MFA for project administrators. Never put a service role key or payment secret in client-side JS or GitHub. The current UI uses short-lived secure HttpOnly cookies; refresh tokens/password reset and full account recovery are not yet implemented.
+
+Create a separate Cloudflare Pages preview/staging project, using this branch, framework None, build command `node scripts/build.mjs`, output directory `dist`. Set the following server-side environment variables and secrets (all staging credentials):
+- APP_ORIGIN: exact HTTPS origin, no trailing slash
+- SUPABASE_URL
+- SUPABASE_ANON_KEY
+- SUPABASE_SERVICE_ROLE_KEY (secret)
+- MOYASAR_SECRET_KEY (sandbox only initially)
+- STREAM_ACCOUNT_ID
+- STREAM_API_TOKEN (least privilege secret)
+- STREAM_HOST (customer-...cloudflarestream.com)
+
+Publish approved course records and lesson records in Supabase using the owner dashboard. Store prices in halalas. Upload only authorized lesson videos into Cloudflare Stream, enable Require Signed URLs for every private video, disable downloads and restrict allowed embedding origins to the staging/production domain. Never publish paid media as static files or public YouTube links. No real course videos, prices or testimonials have been supplied.
+
+## Payment
+The API creates a server-priced order and requests a Moyasar hosted invoice. It checks invoice identity, amount, currency and status independently before allowing access. The browser's return URL is not proof of payment. Invoice notification is treated as a signal to re-fetch the invoice; it does not trust its stated status. One active order per student/course is enforced by a partial unique index. If an invoice creation response is lost, reconcile manually rather than retrying blindly. Before production, test paid/failed/expired/refunded invoices, retries, callback races, chargebacks, network failure, malicious requests and abandoned orders, and implement scheduled reconciliation and verified refund operations. Require a verified merchant account and confirm contractual fees, Saudi privacy, invoicing/tax and consumer protection obligations.
+
+## Booking
+Requests are stored with a requested status and Riyadh time, not automatically reserved. Confirm manually in the owner dashboard. A calendar, conflict prevention, available slots, admin UI and notifications are future work. No booking payment is collected.
+
+## Security gates before release
+Test unauthorized access, cross-account access, tampered course prices, callback replay, session expiration, provider failures, RLS, private media playback, logout, mobile and Arabic. Configure Cloudflare rate limits and abuse protection, MFA, backup/restore, error monitoring, incident response, refund/reconciliation, privacy notice, retention and deletion process. Test real sandbox provider interactions. Signed URLs limit casual sharing, not screen recording or piracy. No guarantees of complete security. Demo course content is not actual published courses. No administrative client-facing UI yet; use owner dashboard for staging records.
+
+References: https://docs.moyasar.com/guides/invoices/creating-invoices ; https://developers.cloudflare.com/stream/viewing-videos/securing-your-stream/ ; https://supabase.com/docs/guides/database/postgres/row-level-security
