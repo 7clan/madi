@@ -9,6 +9,7 @@ create table auth.users(id uuid primary key);
 \ir ../academy/002-booking-conflicts.sql
 \ir ../academy/003-security.sql
 \ir ../academy/004-availability.sql
+\ir ../academy/005-account-revocation.sql
 insert into public.academy_slots(starts_at) values ('2027-06-01 09:30:00+00');
 insert into auth.users values ('00000000-0000-4000-8000-000000000001'),('00000000-0000-4000-8000-000000000002');
 insert into public.academy_bookings(student_id,format,preferred_start,status) values
