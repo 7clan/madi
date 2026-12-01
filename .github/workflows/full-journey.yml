@@ -1,0 +1,33 @@
+name: Full academy journey video
+on:
+  push:
+    branches: [academy-platform]
+    paths: ['tests/full-journey-recording.mjs','.github/workflows/full-journey.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  record:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm run build
+      - run: npm install --no-save --package-lock=false playwright@1.56.1
+      - run: npx playwright install --with-deps chromium
+      - run: node tests/full-journey-recording.mjs
+      - name: Encode continuous MP4 (no speed changes)
+        run: |
+          f=$(find full-proof -name '*.webm' -print -quit)
+          test -n "$f"
+          ffmpeg -y -i "$f" -c:v libx264 -preset fast -crf 22 -pix_fmt yuv420p -movflags +faststart full-proof/Madina_Full_Journey.mp4
+          ffprobe -v error -show_entries format=duration,size -of json full-proof/Madina_Full_Journey.mp4
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: madina-full-journey
+          path: full-proof/
+          if-no-files-found: warn
