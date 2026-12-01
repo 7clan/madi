@@ -24,6 +24,7 @@ try{
  else if(path==='sync'){paid=true;body={ok:true}}
  else if(path==='lessons')body=[{...lesson,completed}];
  else if(path==='progress'){completed=true;body={completed:true}}
+ else if(path==='availability')body=[{starts_at:'2027-06-01T09:00:00Z'}];
  else if(path==='my-bookings')body=[];
  else if(path==='booking')body={status:'requested',id:booking.id};
  else if(path==='admin/overview'){if(!admin)status=403;body={courses:[course],lessons:[lesson],orders:[],bookings:[booking]}}
@@ -37,7 +38,7 @@ try{
  await page.locator('#auth input[name=email]').fill('student@example.test');await page.locator('#auth input[name=password]').fill('example-password-123');await page.locator('#auth button[type=submit]').click();await page.locator('#library').waitFor();await pause();
  // Explicit mock event: not a real checkout or payment.
  await page.locator('#refresh').click();await page.getByRole('button',{name:'Open lessons'}).click();await page.getByRole('button',{name:'Mark complete'}).click();await page.getByRole('button',{name:'Completed',exact:true}).waitFor();await pause();await page.screenshot({path:dir+'/student.png',fullPage:true});
- await page.locator('#booking-form input[name=start]').fill('2027-06-01T12:00');await page.locator('#booking-form button[type=submit]').click();await page.getByText('Request received. Awaiting confirmation.').waitFor();await pause();
+ await page.locator('#booking-form select[name=start]').selectOption('2027-06-01T12:00');await page.locator('#booking-form button[type=submit]').click();await page.getByText('Request received. Awaiting confirmation.').waitFor();await pause();
  await page.locator('#logout').click();await page.locator('#auth').waitFor();await page.locator('#auth input[name=email]').fill('admin@example.test');await page.locator('#auth input[name=password]').fill('example-password-123');await page.locator('#auth button[type=submit]').click();await page.locator('#admin-link').waitFor();await page.locator('#admin-link').click();await page.locator('#admin').waitFor();await pause();await page.screenshot({path:dir+'/admin.png',fullPage:true});
  await page.getByRole('button',{name:'confirmed',exact:true}).click();await page.getByRole('button',{name:'canceled',exact:true}).waitFor();await pause();assert.equal(errors.length,0,errors.join('\n'));
  await context.close();await browser.close();browser=null;console.log('Browser walkthrough passed using explicitly mocked API responses.');
